@@ -1,0 +1,159 @@
+//! The top-bar icon (StatusNotifierItem): a lowercase j whose dot is speaking.
+//! Click: a short menu. Double-click: open Jot.
+
+use crate::app::Msg;
+
+const WHITE: (f64, f64, f64) = (0.95, 0.95, 0.96);
+const ORANGE: (f64, f64, f64) = (0.91, 0.38, 0.18);
+
+pub struct JotTray {
+    pub tx: async_channel::Sender<Msg>,
+    pub pending: usize,
+    pub listening: bool,
+    pub show_count: bool,
+}
+
+#[derive(Debug)]
+pub enum TrayAction {
+    Open,
+    ToggleListening,
+    Settings,
+    Quit,
+}
+
+impl JotTray {
+    fn send(&self, a: TrayAction) {
+        let _ = self.tx.try_send(Msg::Tray(a));
+    }
+}
+
+impl ksni::Tray for JotTray {
+    fn id(&self) -> String {
+        "jot".into()
+    }
+
+    fn title(&self) -> String {
+        "Jot".into()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        let dot = self.pending > 0 && !self.show_count;
+        [22, 32, 48]
+            .into_iter()
+            .map(|size| glyph(size, self.listening, dot))
+            .collect()
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: "Jot".into(),
+            description: match self.pending {
+                0 => "All clear".into(),
+                1 => "1 pending task".into(),
+                n => format!("{n} pending tasks"),
+            },
+            ..Default::default()
+        }
+    }
+
+    fn x_ayatana_label(&self) -> String {
+        if self.show_count && self.pending > 0 { self.pending.to_string() } else { String::new() }
+    }
+
+    fn x_ayatana_label_guide(&self) -> String {
+        "99".into()
+    }
+
+    // Double-click (GNOME) or left click (KDE and others).
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.send(TrayAction::Open);
+    }
+
+    // Middle click.
+    fn secondary_activate(&mut self, _x: i32, _y: i32) {
+        self.send(TrayAction::ToggleListening);
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::StandardItem;
+        vec![
+            StandardItem {
+                label: "Open Jot".into(),
+                activate: Box::new(|t: &mut Self| t.send(TrayAction::Open)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: if self.listening { "Stop Listening".into() } else { "Start Listening".into() },
+                activate: Box::new(|t: &mut Self| t.send(TrayAction::ToggleListening)),
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+            StandardItem {
+                label: "Settings…".into(),
+                activate: Box::new(|t: &mut Self| t.send(TrayAction::Settings)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Quit Jot".into(),
+                activate: Box::new(|t: &mut Self| t.send(TrayAction::Quit)),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+}
+
+/// Draws the glyph (designed on a 24-unit grid) at `size` pixels, as ARGB32 in network byte order.
+pub fn glyph(size: i32, listening: bool, dot: bool) -> ksni::Icon {
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).expect("surface");
+    {
+        let cr = cairo::Context::new(&surface).expect("context");
+        let s = size as f64 / 24.0;
+        cr.scale(s, s);
+        let (r, g, b) = if listening { ORANGE } else { WHITE };
+        cr.set_source_rgb(r, g, b);
+        cr.set_line_cap(cairo::LineCap::Round);
+
+        // Stem
+        cr.set_line_width(2.6);
+        cr.move_to(12.5, 10.0);
+        cr.line_to(12.5, 17.5);
+        cr.curve_to(12.5, 20.0, 10.8, 21.0, 8.6, 20.3);
+        let _ = cr.stroke();
+
+        // The j's dot
+        cr.arc(12.5, 5.6, 1.9, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+
+        // The sound it makes
+        cr.set_line_width(1.6);
+        cr.move_to(15.6, 3.6);
+        cr.curve_to(16.47, 4.93, 16.47, 6.27, 15.6, 7.6);
+        let _ = cr.stroke();
+
+        // Pending tasks
+        if dot && !listening {
+            let (r, g, b) = ORANGE;
+            cr.set_source_rgb(r, g, b);
+            cr.arc(19.9, 19.1, 3.6, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+    }
+    surface.flush();
+    let stride = surface.stride() as usize;
+    let data = surface.data().expect("pixels");
+    let mut out = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size as usize {
+        for x in 0..size as usize {
+            // Cairo stores premultiplied BGRA (little-endian); SNI wants straight ARGB.
+            let p = &data[y * stride + x * 4..y * stride + x * 4 + 4];
+            let a = p[3];
+            let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
+            out.extend_from_slice(&[a, un(p[2]), un(p[1]), un(p[0])]);
+        }
+    }
+    ksni::Icon { width: size, height: size, data: out }
+}

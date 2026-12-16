@@ -1,0 +1,168 @@
+/* Jot palette, from the macOS design. */
+@define-color jbg #1C1D20;
+@define-color jfield #26272B;
+@define-color jstroke #3A3B40;
+@define-color jline #34353A;
+@define-color jtabon #3C3D43;
+@define-color jchip #2E2F34;
+@define-color jtext #F2F2F3;
+@define-color jsub #A1A1A8;
+@define-color jfaint #8E8E96;
+@define-color jring #5A5B62;
+@define-color jorange #E8602F;
+@define-color jorangetext #F0784A;
+@define-color jgreen #8FD19E;
+
+window.jot-window { background-color: transparent; }
+
+.jot { color: @jtext; font-size: 14px; }
+.jot * { text-shadow: none; -gtk-icon-shadow: none; }
+
+.jot-frame {
+  background-color: @jbg;
+  border: 1px solid @jstroke;
+  border-radius: 14px;
+  box-shadow: 0 4px 16px alpha(black, 0.45);
+}
+.jot-frame.listening { border-color: @jorange; }
+
+/* Buttons: flat unless styled */
+.jot button {
+  background-image: none; background-color: transparent;
+  border: none; box-shadow: none; outline: none;
+  padding: 0; min-height: 0; min-width: 0;
+  color: @jsub; border-radius: 8px;
+}
+.jot button:hover { background-color: alpha(@jtext, 0.06); }
+.jot button:focus { outline: none; }
+.jot button image { color: inherit; }
+
+.jot .title { font-size: 17px; font-weight: 600; }
+.jot .sub { color: @jsub; font-size: 12px; }
+.jot .faint { color: @jfaint; }
+.jot .small { font-size: 12px; }
+.jot .caption { font-size: 11px; color: @jfaint; }
+.jot .error-text { color: #C8C8CE; font-size: 12px; }
+.jot .orange-text { color: @jorangetext; }
+.jot .green-text { color: @jgreen; }
+.jot .mono { font-family: monospace; font-size: 13px; }
+
+/* Text fields */
+.jot entry, .jot textview, .jot textview text {
+  background-image: none; background-color: transparent;
+  border: none; box-shadow: none; outline: none;
+  color: @jtext; caret-color: @jtext; min-height: 0;
+  padding: 0;
+}
+.jot entry selection, .jot textview text selection { background-color: alpha(@jorange, 0.45); color: @jtext; }
+.jot entry image { color: @jfaint; }
+
+.field {
+  background-color: @jfield;
+  border: 1px solid @jstroke;
+  border-radius: 12px;
+}
+.field.active { border-color: @jorange; }
+.field.glow { box-shadow: 0 0 0 4px alpha(@jorange, 0.15); }
+.jot entry.field-small {
+  background-color: @jbg;
+  border: 1px solid @jstroke;
+  border-radius: 8px;
+  padding: 0 10px;
+}
+.jot entry.field-small:focus { border-color: @jorange; }
+
+.jot button.accent {
+  background-color: @jorange; color: white; border-radius: 10px;
+}
+.jot button.accent:hover { background-color: shade(@jorange, 1.08); }
+.jot button.accent:disabled { background-color: alpha(@jorange, 0.5); }
+.jot button.accent label { color: white; font-weight: 600; font-size: 12px; }
+.jot button.plain-link { color: @jorangetext; font-size: 12px; font-weight: 500; }
+.jot button.plain-link:hover { background-color: transparent; text-decoration: underline; }
+.jot button.quiet { color: @jsub; font-size: 12px; font-weight: 500; padding: 0 10px; }
+
+.stop-square { background-color: white; border-radius: 2px; }
+
+/* Tabs */
+.tabs { background-color: @jfield; border-radius: 9px; padding: 3px; }
+.jot .tabs button { border-radius: 7px; min-height: 30px; color: @jsub; font-size: 13px; }
+.jot .tabs button.on { background-color: @jtabon; color: @jtext; font-weight: 500; }
+
+/* Task list */
+.group-title { font-size: 11px; font-weight: 600; letter-spacing: 0.6px; color: @jfaint; }
+.task-row { border-radius: 8px; }
+.task-row:hover { background-color: @jfield; }
+.task-row.selected { background-color: @jtabon; }
+.task-title.done { color: @jfaint; }
+.task-time { color: @jsub; font-size: 12px; }
+.jot button.check {
+  border: 1.5px solid @jring; border-radius: 50%;
+  min-width: 18px; min-height: 18px; padding: 0;
+  background-color: transparent; color: white;
+}
+.jot button.check:hover { border-color: @jfaint; background-color: transparent; }
+.jot button.check.done { background-color: @jorange; border-color: @jorange; }
+.edit-entry { background-color: @jfield; border: 1px solid @jorange; border-radius: 6px; padding: 3px 6px; }
+
+.row-actions {
+  background-color: @jchip; border: 1px solid @jstroke; border-radius: 999px;
+  box-shadow: 0 1px 4px alpha(black, 0.3);
+}
+.jot .row-actions button { border-radius: 999px; min-width: 28px; min-height: 24px; }
+.row-actions separator { background-color: @jstroke; min-width: 1px; margin: 5px 0; }
+
+.empty-badge { background-color: @jfield; border-radius: 999px; min-width: 52px; min-height: 52px; }
+.empty-title { font-size: 16px; font-weight: 600; }
+
+/* Toast */
+.toast {
+  background-color: @jchip; border: 1px solid @jstroke; border-radius: 999px;
+  padding: 8px 14px; box-shadow: 0 3px 10px alpha(black, 0.35);
+}
+.toast label { font-size: 12px; font-weight: 500; }
+.jot .toast button { color: @jorangetext; font-size: 12px; font-weight: 600; }
+.jot .toast button:hover { background-color: transparent; }
+
+/* Settings */
+.section-title { font-size: 12px; font-weight: 600; color: @jsub; }
+.section {
+  background-color: @jfield; border: 1px solid @jstroke; border-radius: 10px;
+}
+.section-row { padding: 8px 12px; min-height: 22px; }
+.section separator { background-color: @jline; min-height: 1px; }
+.jot switch {
+  background-image: none; background-color: @jring; border: none; box-shadow: none;
+  border-radius: 999px; min-width: 38px; min-height: 22px; color: transparent;
+}
+.jot switch:checked { background-color: @jorange; }
+.jot switch slider {
+  background-image: none; background-color: white; border: none; box-shadow: none;
+  border-radius: 999px; min-width: 18px; min-height: 18px; margin: 2px;
+}
+.jot spinbutton {
+  background-image: none; background-color: @jbg; color: @jtext;
+  border: 1px solid @jstroke; border-radius: 6px; box-shadow: none; min-height: 26px;
+}
+.jot spinbutton entry { background: none; border: none; box-shadow: none; padding: 0 4px; min-width: 22px; }
+.jot spinbutton button { min-width: 0; padding: 0 4px; border: none; }
+.jot combobox button.combo {
+  background-image: none; background-color: @jbg; color: @jtext;
+  border: 1px solid @jstroke; border-radius: 6px; box-shadow: none; padding: 2px 8px; min-height: 24px;
+}
+.jot combobox arrow { color: @jsub; }
+.jot button.key-button {
+  background-color: @jbg; border: 1px solid @jstroke; border-radius: 6px;
+  color: @jtext; padding: 3px 10px; font-size: 12px;
+}
+.jot button.key-button.capturing { border-color: @jorange; color: @jorangetext; }
+.jot button.row-button { color: @jtext; padding: 8px 12px; border-radius: 0; }
+.jot button.row-button label { font-size: 13px; }
+.jot button.row-button.danger { color: @jorangetext; }
+
+scrollbar { background-color: transparent; border: none; }
+scrollbar slider { background-color: alpha(@jtext, 0.18); min-width: 6px; border-radius: 999px; }
+
+/* Push-to-talk bar */
+.hud-frame { padding: 14px; }
+.hud-message { font-size: 14px; font-weight: 500; }

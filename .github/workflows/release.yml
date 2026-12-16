@@ -1,0 +1,26 @@
+name: Release
+
+# Push a tag like v1.0.0 to build the portable bundle and attach it to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build packages
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev cmake g++
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the bundle
+        run: ./package.sh
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/jot-linux-x86_64-*.tar.gz
+          generate_release_notes: true
