@@ -74,6 +74,8 @@ pub struct Speech {
     noise_floor: f32,
     partial_in_flight: bool,
     last_partial: Option<Instant>,
+    /// Started by "Listen when opened", not by the person: ending with nothing heard isn't an error.
+    auto_started: bool,
 }
 
 pub struct UiState {
@@ -331,7 +333,13 @@ impl App {
                     }
                 };
                 s.transcript = text.clone();
+                let quiet = std::mem::take(&mut s.auto_started) && text.trim().is_empty() && s.error.is_none();
                 drop(s);
+                if quiet {
+                    // Opened the panel and said nothing: just go back to the input, no "Didn't catch that".
+                    self.render();
+                    return;
+                }
                 self.finished_speaking(text);
             }
             Msg::Parsed { spoken, titles, engine } => self.parsed(spoken, titles, engine),
@@ -533,6 +541,7 @@ impl App {
                     s.noise_floor = -1.0;
                     s.partial_in_flight = false;
                     s.last_partial = Some(Instant::now());
+                    s.auto_started = false;
                 }
                 Err(e) => s.error = Some(e),
             }
@@ -686,6 +695,7 @@ impl App {
             let mut u = self.ui.borrow_mut();
             u.showing_settings = settings;
             u.shown_at = Some(Instant::now());
+            u.notice = None; // a leftover from an earlier attempt isn't news now
         }
         if settings {
             self.cancel_listening();
@@ -719,6 +729,7 @@ impl App {
         if auto && !settings_open && !editing && !reviewing && !self.is_listening() && !self.is_busy() {
             self.speech.borrow_mut().pause_to_finish = self.settings.borrow().pause_to_finish();
             self.start_listening();
+            self.speech.borrow_mut().auto_started = self.is_listening();
         }
     }
 
