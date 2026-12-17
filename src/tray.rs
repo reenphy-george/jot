@@ -141,6 +141,15 @@ pub fn glyph(size: i32, listening: bool, dot: bool) -> ksni::Icon {
     ksni::Icon { width: size, height: size, data: out }
 }
 
+/// A rounded bar `w` wide and `h` tall, centred on (`cx`, `cy`).
+fn pill(cr: &cairo::Context, cx: f64, cy: f64, w: f64, h: f64) {
+    let r = h / 2.0;
+    cr.new_sub_path();
+    cr.arc(cx + w / 2.0 - r, cy, r, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+    cr.arc(cx - w / 2.0 + r, cy, r, std::f64::consts::FRAC_PI_2, 3.0 * std::f64::consts::FRAC_PI_2);
+    cr.close_path();
+}
+
 /// Draws the glyph (designed on a 24-unit grid) at `size` pixels. `badge` puts a count in the corner,
 /// for tray icons that can't show a label beside them.
 pub fn draw(size: i32, listening: bool, dot: bool, badge: Option<usize>) -> cairo::ImageSurface {
@@ -149,6 +158,12 @@ pub fn draw(size: i32, listening: bool, dot: bool, badge: Option<usize>) -> cair
     if let Ok(cr) = cairo::Context::new(&surface) {
         let s = size as f64 / 24.0;
         cr.scale(s, s);
+        let badge = badge.filter(|n| *n > 0 && !listening);
+        // With a count, the j moves left to give the badge room.
+        cr.save().ok();
+        if badge.is_some() {
+            cr.translate(-4.0, 0.0);
+        }
         let (r, g, b) = if listening { ORANGE } else { WHITE };
         cr.set_source_rgb(r, g, b);
         cr.set_line_cap(cairo::LineCap::Round);
@@ -178,22 +193,31 @@ pub fn draw(size: i32, listening: bool, dot: bool, badge: Option<usize>) -> cair
             let _ = cr.fill();
         }
 
-        // The count, as a badge in the bottom-right corner
-        if let Some(n) = badge.filter(|n| *n > 0 && !listening) {
-            let text = if n > 9 { "9+".to_string() } else { n.to_string() };
-            let (w, h) = (if text.len() > 1 { 13.0 } else { 10.0 }, 10.0);
-            let (cx, cy) = (24.0 - w / 2.0, 24.0 - h / 2.0);
-            let (r, g, b) = ORANGE;
-            cr.set_source_rgb(r, g, b);
-            cr.new_sub_path();
-            cr.arc(cx + w / 2.0 - h / 2.0, cy, h / 2.0, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
-            cr.arc(cx - w / 2.0 + h / 2.0, cy, h / 2.0, std::f64::consts::FRAC_PI_2, 3.0 * std::f64::consts::FRAC_PI_2);
-            cr.close_path();
-            let _ = cr.fill();
-            cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.restore().ok();
+
+        // The count, as a big badge in the bottom-right corner: readable at top-bar sizes (16–24 px).
+        if let Some(n) = badge {
+            let text = if n > 99 { "99+".to_string() } else { n.to_string() };
             cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-            cr.set_font_size(8.0);
+            cr.set_font_size(match text.len() {
+                1 => 13.0,
+                2 => 11.5,
+                _ => 8.5,
+            });
             if let Ok(ext) = cr.text_extents(&text) {
+                let h = 14.0;
+                let w = (ext.width() + 5.0).clamp(h, 24.0);
+                let (cx, cy) = (24.0 - w / 2.0, 24.0 - h / 2.0);
+                // A clear gap around the badge keeps it apart from the j.
+                cr.set_operator(cairo::Operator::Clear);
+                pill(&cr, cx, cy, w + 3.0, h + 3.0);
+                let _ = cr.fill();
+                cr.set_operator(cairo::Operator::Over);
+                let (r, g, b) = ORANGE;
+                cr.set_source_rgb(r, g, b);
+                pill(&cr, cx, cy, w, h);
+                let _ = cr.fill();
+                cr.set_source_rgb(1.0, 1.0, 1.0);
                 cr.move_to(cx - ext.width() / 2.0 - ext.x_bearing(), cy - ext.height() / 2.0 - ext.y_bearing());
                 let _ = cr.show_text(&text);
             }
