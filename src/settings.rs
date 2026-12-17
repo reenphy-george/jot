@@ -42,6 +42,10 @@ pub struct Settings {
     pub hotkey: String,
     pub login_default_applied: bool,
     pub last_reminder_day: String,
+    /// Look for a newer Jot on GitHub (once a minute after start, then every 12 hours).
+    pub check_updates: bool,
+    /// The newest version already announced with a notification, so each one is announced once.
+    pub update_notified: String,
 }
 
 impl Default for Settings {
@@ -65,6 +69,8 @@ impl Default for Settings {
             hotkey: "<Control><Alt>space".into(),
             login_default_applied: false,
             last_reminder_day: String::new(),
+            check_updates: true,
+            update_notified: String::new(),
         }
     }
 }

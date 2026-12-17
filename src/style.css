@@ -166,3 +166,6 @@ scrollbar slider { background-color: alpha(@jtext, 0.18); min-width: 6px; border
 /* Push-to-talk bar */
 .hud-frame { padding: 14px; }
 .hud-message { font-size: 14px; font-weight: 500; }
+
+/* Update banner */
+.update-bar { background-color: alpha(@jorange, 0.10); border: 1px solid alpha(@jorange, 0.35); border-radius: 10px; padding: 6px 6px 6px 12px; }

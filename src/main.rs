@@ -17,6 +17,7 @@ mod store;
 mod transcribe;
 mod tray;
 mod ui;
+mod update;
 
 use gtk::gio::prelude::*;
 use std::cell::RefCell;

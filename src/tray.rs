@@ -11,6 +11,8 @@ pub struct JotTray {
     pub pending: usize,
     pub listening: bool,
     pub show_count: bool,
+    /// A newer version that can be installed.
+    pub update: Option<String>,
 }
 
 #[derive(Debug)]
@@ -19,6 +21,7 @@ pub enum TrayAction {
     ToggleListening,
     Settings,
     Quit,
+    Update,
 }
 
 impl JotTray {
@@ -76,7 +79,20 @@ impl ksni::Tray for JotTray {
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
-        vec![
+        let mut items: Vec<ksni::MenuItem<Self>> = Vec::new();
+        if let Some(v) = &self.update {
+            items.push(
+                StandardItem {
+                    label: format!("Update to Jot {v}…"),
+                    icon_name: "software-update-available".into(),
+                    activate: Box::new(|t: &mut Self| t.send(TrayAction::Update)),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            items.push(ksni::MenuItem::Separator);
+        }
+        items.extend([
             StandardItem {
                 label: "Open Jot".into(),
                 activate: Box::new(|t: &mut Self| t.send(TrayAction::Open)),
@@ -102,7 +118,8 @@ impl ksni::Tray for JotTray {
                 ..Default::default()
             }
             .into(),
-        ]
+        ]);
+        items
     }
 }
 

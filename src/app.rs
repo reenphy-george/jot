@@ -17,6 +17,7 @@ use crate::store::{Filter, TaskItem, TaskStore};
 use crate::transcribe;
 use crate::tray::{JotTray, TrayAction};
 use crate::ui;
+use crate::update;
 
 /// Messages from other threads (tray, hotkey, microphone, transcription, network) to the UI thread.
 pub enum Msg {
@@ -28,6 +29,18 @@ pub enum Msg {
     Parsed { spoken: String, titles: Vec<String>, engine: &'static str },
     Model(ModelStatus),
     OpenFromNotification,
+    Update(UpdateEvent),
+}
+
+pub enum UpdateEvent {
+    /// A check finished: the newer release, if there is one. `manual` when asked for in Settings.
+    Found { release: Option<update::Release>, manual: bool },
+    CheckFailed { error: String, manual: bool },
+    Progress(u32),
+    Installed(std::path::PathBuf),
+    Failed(String),
+    /// "Update" was clicked in the notification.
+    Install,
 }
 
 pub enum ModelStatus {
@@ -84,6 +97,12 @@ pub struct UiState {
     pub hud_message: Option<(String, bool)>,
     pressed_at: Option<Instant>,
     press_ends_recording: bool,
+    // Updates
+    /// A newer release than this copy.
+    pub update: Option<update::Release>,
+    /// What the update is doing, or why it failed (true = error).
+    pub update_status: Option<(String, bool)>,
+    pub updating: bool,
 }
 
 pub struct Toast {
@@ -144,6 +163,9 @@ impl App {
                 hud_message: None,
                 pressed_at: None,
                 press_ends_recording: false,
+                update: None,
+                update_status: None,
+                updating: false,
             }),
             toast: RefCell::new(None),
             w: ui::build_window(gtk_app),
@@ -185,6 +207,22 @@ impl App {
         glib::timeout_add_seconds_local(30, move || match weak.upgrade() {
             Some(app) => {
                 app.check_reminder();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+
+        // Updates: a minute after start (so login stays quick), then twice a day.
+        let weak = Rc::downgrade(&app);
+        glib::timeout_add_seconds_local_once(60, move || {
+            if let Some(app) = weak.upgrade() {
+                app.check_for_updates(false);
+            }
+        });
+        let weak = Rc::downgrade(&app);
+        glib::timeout_add_seconds_local(12 * 60 * 60, move || match weak.upgrade() {
+            Some(app) => {
+                app.check_for_updates(false);
                 glib::ControlFlow::Continue
             }
             None => glib::ControlFlow::Break,
@@ -246,6 +284,8 @@ impl App {
             Msg::Tray(TrayAction::Settings) => self.open_window(true),
             Msg::Tray(TrayAction::ToggleListening) => self.toggle_hands_free(),
             Msg::Tray(TrayAction::Quit) => self.quit(),
+            Msg::Tray(TrayAction::Update) => self.install_update(),
+            Msg::Update(event) => self.on_update(event),
             Msg::Hotkey(HotkeyEvent::Pressed) => self.hotkey_down(),
             Msg::Hotkey(HotkeyEvent::Released) => self.hotkey_up(),
             Msg::Hotkey(HotkeyEvent::Failed(e)) => {
@@ -309,6 +349,7 @@ impl App {
             pending: self.store.borrow().pending_count(),
             listening: false,
             show_count: self.settings.borrow().show_menu_count,
+            update: None,
         };
         // At login Jot can start before GNOME's AppIndicator extension is up: wait for it instead of giving up.
         match tray.assume_sni_available(true).spawn() {
@@ -323,11 +364,13 @@ impl App {
         let pending = self.store.borrow().pending_count();
         let listening = self.speech.borrow().listening;
         let show_count = self.settings.borrow().show_menu_count;
+        let update = self.ui.borrow().update.as_ref().map(|r| r.version.clone());
         if let Some(tray) = self.tray.borrow().as_ref() {
             tray.update(|t| {
                 t.pending = pending;
                 t.listening = listening;
                 t.show_count = show_count;
+                t.update = update;
             });
         }
     }
@@ -966,6 +1009,134 @@ impl App {
             .into_iter()
             .flat_map(|g| g.items.into_iter().map(|t| t.id))
             .collect()
+    }
+
+    // MARK: Updates
+
+    /// Looks for a newer release. `manual` (from Settings) checks even when automatic checks are off,
+    /// and reports the outcome there.
+    pub fn check_for_updates(self: &Rc<Self>, manual: bool) {
+        if self.ui.borrow().updating || (!manual && !self.settings.borrow().check_updates) {
+            return;
+        }
+        if manual {
+            self.ui.borrow_mut().update_status = Some(("Checking for updates…".into(), false));
+            self.render();
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let event = match update::check() {
+                Ok(release) => UpdateEvent::Found { release, manual },
+                Err(error) => UpdateEvent::CheckFailed { error, manual },
+            };
+            let _ = tx.try_send(Msg::Update(event));
+        });
+    }
+
+    /// Downloads and installs the newer release, then restarts Jot as it.
+    pub fn install_update(self: &Rc<Self>) {
+        let release = {
+            let u = self.ui.borrow();
+            if u.updating {
+                return;
+            }
+            let Some(r) = u.update.clone() else { return };
+            r
+        };
+        if release.bundle.is_none() || !update::can_install_in_place() {
+            // Can't update this copy itself (no Linux download, or run from a build folder): show the release.
+            let _ = gtk::show_uri_on_window(Some(&self.w.window), &release.page, gtk::current_event_time());
+            return;
+        }
+        {
+            let mut u = self.ui.borrow_mut();
+            u.updating = true;
+            u.update_status = Some((format!("Downloading Jot {}…", release.version), false));
+        }
+        self.render();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let tx2 = tx.clone();
+            let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                update::install(&release, |p| {
+                    let _ = tx2.try_send(Msg::Update(UpdateEvent::Progress(p)));
+                })
+            }))
+            .unwrap_or_else(|_| Err("The update failed. Try again.".into()));
+            let _ = tx.try_send(Msg::Update(match installed {
+                Ok(path) => UpdateEvent::Installed(path),
+                Err(e) => UpdateEvent::Failed(e),
+            }));
+        });
+    }
+
+    fn on_update(self: &Rc<Self>, event: UpdateEvent) {
+        match event {
+            UpdateEvent::Found { release, manual } => {
+                let announce = release.as_ref().map(|r| r.version.clone()).filter(|v| {
+                    let s = self.settings.borrow();
+                    !manual && s.update_notified != *v
+                });
+                {
+                    let mut u = self.ui.borrow_mut();
+                    if manual {
+                        u.update_status = release.is_none().then(|| ("Jot is up to date.".to_string(), false));
+                    }
+                    u.update = release;
+                }
+                if let Some(version) = announce {
+                    {
+                        let mut s = self.settings.borrow_mut();
+                        s.update_notified = version.clone();
+                        s.save();
+                    }
+                    update::notify(&version, self.tx.clone());
+                }
+            }
+            UpdateEvent::CheckFailed { error, manual } => {
+                eprintln!("jot: update check failed: {error}");
+                if manual {
+                    let mut e = error;
+                    if let Some(first) = e.get(..1) {
+                        e = first.to_uppercase() + &e[1..];
+                    }
+                    self.ui.borrow_mut().update_status = Some((format!("Couldn't check for updates: {e}."), true));
+                }
+            }
+            UpdateEvent::Progress(p) => {
+                let mut u = self.ui.borrow_mut();
+                let version = u.update.as_ref().map(|r| r.version.clone()).unwrap_or_default();
+                u.update_status = Some((format!("Downloading Jot {version}… {p}%"), false));
+            }
+            UpdateEvent::Installed(path) => {
+                eprintln!("jot: installed the update; restarting");
+                match update::relaunch_after_exit(&path) {
+                    Ok(()) => {
+                        self.quit();
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("jot: couldn't restart: {e}");
+                        let mut u = self.ui.borrow_mut();
+                        u.updating = false;
+                        u.update = None;
+                        u.update_status = Some(("Updated. Quit Jot and open it again to finish.".into(), false));
+                    }
+                }
+            }
+            UpdateEvent::Failed(e) => {
+                eprintln!("jot: update failed: {e}");
+                let mut u = self.ui.borrow_mut();
+                u.updating = false;
+                u.update_status = Some((e, true));
+            }
+            UpdateEvent::Install => {
+                // Start first, and show Settings rather than the list, so opening doesn't start listening.
+                self.install_update();
+                self.open_window(true);
+            }
+        }
+        self.render();
     }
 
     // MARK: Daily reminder

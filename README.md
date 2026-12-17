@@ -20,6 +20,7 @@ Jot is written in Rust with GTK 3. Speech is transcribed on your computer by [wh
 - **Push-to-talk:** hold a global shortcut (Ctrl+Alt+Space by default) anywhere, talk, and let go.
 - **Day-by-day list:** tasks are grouped under Today, Yesterday, Tomorrow or the date. You can undo, edit, search and use the keyboard.
 - **Daily reminder:** a desktop notification lists your pending tasks every day, at 3 PM by default.
+- **Updates in one click:** when a new release is out, Jot tells you in its window, its top-bar menu and a notification. Click **Update** and it installs and restarts.
 - **No root needed:** everything installs into your home folder.
 
 ## Install
@@ -60,6 +61,19 @@ cd jot
 `install.sh` builds Jot in release mode, copies it to `~/.local/bin/jot`, adds an app-grid entry and icon, and starts it. The first build takes a few minutes because whisper.cpp has to compile. The first time Jot runs, it downloads its speech model (about 190 MB).
 
 On GNOME, the top-bar icon needs the **AppIndicator** extension, which Ubuntu turns on by default.
+
+### Updates
+
+Jot checks this repository's latest GitHub release a minute after it starts, then every 12 hours. That request sends nothing but Jot's version. You can turn it off under Settings › Updates, or check there by hand.
+
+When a newer version is out, a banner appears in the Jot window, **Update to Jot x.y.z…** appears in the top-bar menu, and a notification appears once for each new version. Click **Update** and Jot:
+
+1. downloads `jot-linux-x86_64-<version>.tar.gz` from the release,
+2. checks it against the SHA-256 checksum GitHub publishes for that file,
+3. makes sure the new `jot` runs on this computer,
+4. replaces `~/.local/bin/jot` in one step, and restarts.
+
+If any step fails, the installed copy is left as it was. A copy run from a build folder, rather than from `~/.local/bin`, opens the release page instead.
 
 ### Uninstall
 
@@ -143,6 +157,7 @@ src/
 ├── store.rs        tasks.json load and save
 ├── settings.rs     settings.json
 ├── reminders.rs    daily reminder notification
+├── update.rs       update checks and in-place install from GitHub releases
 └── paths.rs        XDG paths
 resources/jot.png   app icon
 install.sh          build (if needed) and install for the current user

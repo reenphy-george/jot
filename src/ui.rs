@@ -10,6 +10,7 @@ use crate::app::App;
 use crate::paths;
 use crate::settings::{PROVIDERS, WHISPER_MODELS};
 use crate::store::{row_time, Filter, TaskItem};
+use crate::update;
 
 const PANEL_W: i32 = 380;
 const PANEL_H: i32 = 640;
@@ -36,6 +37,9 @@ pub struct Widgets {
     search_icon: gtk::Image,
     gear_btn: gtk::Button,
     gear_icon: gtk::Image,
+    update_bar: gtk::Box,
+    update_label: gtk::Label,
+    update_btn: gtk::Button,
     pages: gtk::Stack,
     top: gtk::Stack,
     typed: gtk::Entry,
@@ -97,6 +101,9 @@ struct SettingsWidgets {
     claude_rows: gtk::Box,
     claude_key: gtk::Entry,
     key_link: gtk::Button,
+    check_updates: gtk::Switch,
+    check_now: gtk::Button,
+    update_note: gtk::Label,
     show_file: gtk::Button,
     quit: gtk::Button,
 }
@@ -407,6 +414,25 @@ pub fn build_window(app: &gtk::Application) -> Widgets {
     header.add(&gear_btn);
     inner.add(&header);
 
+    // "A new version is available": shown on every page until it's installed.
+    let update_bar = hbox(8);
+    add_class(&update_bar, "update-bar");
+    let update_icon = icon("software-update-available-symbolic", 14);
+    add_class(&update_icon, "orange-text");
+    update_bar.add(&update_icon);
+    let update_label = label("", &["small"]);
+    update_label.set_hexpand(true);
+    update_label.set_line_wrap(true);
+    update_label.set_max_width_chars(34);
+    update_bar.add(&update_label);
+    let update_btn = gtk::Button::with_label("Update");
+    add_class(&update_btn, "accent");
+    update_btn.set_size_request(68, 28);
+    update_btn.set_valign(gtk::Align::Center);
+    update_btn.set_can_focus(false);
+    update_bar.add(&update_btn);
+    inner.add(&update_bar);
+
     let pages = gtk::Stack::new();
     pages.set_vexpand(true);
     pages.set_vhomogeneous(false);
@@ -578,6 +604,9 @@ pub fn build_window(app: &gtk::Application) -> Widgets {
         search_icon,
         gear_btn,
         gear_icon,
+        update_bar,
+        update_label,
+        update_btn,
         pages,
         top,
         typed,
@@ -705,6 +734,12 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsWidgets) {
     formatting.add(&key_link);
     col.add(&formatting);
 
+    // Updates
+    let (r12, check_updates) = switch_row("Check for updates");
+    let check_now = row_button("Check for Updates");
+    let update_note = label("", &["caption"]);
+    col.add(&section("Updates", &[r12.upcast(), check_now.clone().upcast()], Some(&update_note)));
+
     // Other
     let show_file = row_button("Show Tasks File");
     let quit = row_button("Quit Jot");
@@ -764,6 +799,9 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsWidgets) {
             claude_rows,
             claude_key,
             key_link,
+            check_updates,
+            check_now,
+            update_note,
             show_file,
             quit,
         },
@@ -957,6 +995,9 @@ pub fn connect(app: &Rc<App>) {
 
     // Toast
     on!(w.toast_undo, connect_clicked, |app, _b| app.undo_toast());
+
+    // Update banner
+    on!(w.update_btn, connect_clicked, |app, _b| app.install_update());
 
     // Push-to-talk bar
     on!(app.hud.stop, connect_clicked, |app, _b| {
@@ -1180,6 +1221,12 @@ fn connect_settings(app: &Rc<App>) {
     });
     switch!(s.show_count, |app, on| app.settings.borrow_mut().show_menu_count = on);
     switch!(s.reminder, |app, on| app.settings.borrow_mut().daily_reminder = on);
+    switch!(s.check_updates, |app, on| {
+        app.settings.borrow_mut().check_updates = on;
+        if on {
+            app.check_for_updates(false);
+        }
+    });
     switch!(s.login, |app, on| {
         let err = paths::set_autostart(on).err().map(|e| format!("Couldn't change this: {e}"));
         app.w.s.login_error.set_text(err.as_deref().unwrap_or(""));
@@ -1297,6 +1344,17 @@ fn connect_settings(app: &Rc<App>) {
     }
     {
         let weak = wk();
+        s.check_now.connect_clicked(move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            if app.ui.borrow().update.is_some() {
+                app.install_update();
+            } else {
+                app.check_for_updates(true);
+            }
+        });
+    }
+    {
+        let weak = wk();
         s.show_file.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 show_in_files(&app.store.borrow().file().clone());
@@ -1324,6 +1382,7 @@ pub fn sync_settings(app: &Rc<App>) {
     s.show_done.set_active(st.show_done);
     s.show_count.set_active(st.show_menu_count);
     s.reminder.set_active(st.daily_reminder);
+    s.check_updates.set_active(st.check_updates);
     s.hour.set_value((st.reminder_minutes / 60) as f64);
     s.minute.set_value((st.reminder_minutes % 60) as f64);
     s.login.set_active(paths::autostart_enabled());
@@ -1492,6 +1551,21 @@ pub fn render(app: &Rc<App>) {
     w.gear_icon.set_icon_name(Some(if u.showing_settings { "window-close-symbolic" } else { "emblem-system-symbolic" }));
     w.gear_btn.set_tooltip_text(Some(if u.showing_settings { "Close" } else { "Settings" }));
     w.pages.set_visible_child_name(if u.showing_settings { "settings" } else { "main" });
+
+    // Update banner
+    let show_bar = u.update.is_some() || u.updating;
+    w.update_bar.set_visible(show_bar);
+    if show_bar {
+        let (text, error) = match (&u.update_status, &u.update) {
+            (Some((m, e)), _) if u.updating || *e => (m.clone(), *e),
+            (_, Some(r)) => (format!("Jot {} is available.", r.version), false),
+            _ => (String::new(), false),
+        };
+        w.update_label.set_text(&text);
+        set_class(&w.update_label, "orange-text", error);
+        w.update_btn.set_visible(!u.updating);
+        w.update_btn.set_label(if error { "Try again" } else { "Update" });
+    }
 
     // Top area
     let busy = u.busy || sp.transcribing;
@@ -1835,6 +1909,22 @@ fn render_settings(app: &Rc<App>) {
         }
         _ => s.model_status.hide(),
     }
+
+    let action = match &u.update {
+        Some(r) if !u.updating => format!("Update to Jot {}", r.version),
+        _ => "Check for Updates".into(),
+    };
+    if let Some(l) = s.check_now.child().and_then(|c| c.downcast::<gtk::Label>().ok()) {
+        l.set_text(&action); // keeps the row's left alignment, which set_label would reset
+    }
+    s.check_now.set_sensitive(!u.updating);
+    let (note, error) = match (&u.update_status, &u.update) {
+        (Some((m, e)), _) => (m.clone(), *e),
+        (None, Some(r)) => (format!("Jot {} is available. You have {}.", r.version, update::current()), false),
+        (None, None) => (format!("You have Jot {}. Checks GitHub twice a day.", update::current()), false),
+    };
+    s.update_note.set_text(&note);
+    set_class(&s.update_note, "orange-text", error);
 
     s.groq_rows.set_visible(st.provider == "Groq");
     s.grok_rows.set_visible(st.provider == "Grok (xAI)");
