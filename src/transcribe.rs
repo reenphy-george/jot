@@ -12,6 +12,12 @@ use crate::paths;
 
 static ENGINE: Mutex<Option<(String, WhisperContext)>> = Mutex::new(None);
 
+/// Locks the engine even if an earlier transcription panicked while holding it, so one
+/// failure can't make every later transcription fail too.
+fn engine() -> std::sync::MutexGuard<'static, Option<(String, WhisperContext)>> {
+    ENGINE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 pub fn model_path(name: &str) -> PathBuf {
     paths::models_dir().join(format!("ggml-{name}.bin"))
 }
@@ -67,7 +73,7 @@ pub fn ensure_model(name: &str, progress: impl Fn(u32)) -> Result<PathBuf, Strin
 
 /// Loads the model into memory (once). Slow the first time: call from a worker thread.
 pub fn load(name: &str) -> Result<(), String> {
-    let mut engine = ENGINE.lock().unwrap();
+    let mut engine = engine();
     if engine.as_ref().is_some_and(|(n, _)| n == name) {
         return Ok(());
     }
@@ -85,7 +91,8 @@ pub fn load(name: &str) -> Result<(), String> {
 pub fn is_loaded(name: &str) -> bool {
     match ENGINE.try_lock() {
         Ok(e) => e.as_ref().is_some_and(|(n, _)| n == name),
-        Err(_) => true, // busy transcribing, so loaded
+        Err(TryLockError::Poisoned(p)) => p.into_inner().as_ref().is_some_and(|(n, _)| n == name),
+        Err(TryLockError::WouldBlock) => true, // busy transcribing, so loaded
     }
 }
 
@@ -98,9 +105,8 @@ pub fn local(samples: &[f32], model: &str, partial: bool) -> Result<Option<Strin
             Err(TryLockError::Poisoned(p)) => p.into_inner(),
         }
     } else {
-        drop(ENGINE.lock().unwrap());
         load(model)?;
-        ENGINE.lock().unwrap()
+        engine()
     };
     let Some((_, ctx)) = guard.as_ref() else {
         return Ok(None);

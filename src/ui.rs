@@ -724,7 +724,8 @@ fn build_settings() -> (gtk::ScrolledWindow, SettingsWidgets) {
                 gdk::ScrollDirection::Smooth => ev.delta().1 * step,
                 _ => 0.0,
             };
-            adj.set_value((adj.value() + dy).clamp(adj.lower(), adj.upper() - adj.page_size()));
+            // max/min rather than clamp: clamp panics (and aborts Jot) if the page is taller than its content.
+            adj.set_value((adj.value() + dy).min(adj.upper() - adj.page_size()).max(adj.lower()));
             glib::Propagation::Stop
         });
     };
@@ -1141,7 +1142,7 @@ fn select(app: &Rc<App>, id: Option<String>, scroll: bool) {
         let h = row.allocated_height() as f64;
         let (top, page) = (adj.value(), adj.page_size());
         if (y as f64) < top || y as f64 + h > top + page {
-            adj.set_value((y as f64 + h / 2.0 - page / 2.0).clamp(0.0, adj.upper() - page));
+            adj.set_value((y as f64 + h / 2.0 - page / 2.0).min(adj.upper() - page).max(0.0));
         }
     });
 }
@@ -1407,8 +1408,10 @@ pub enum Placement {
     TopBar,
 }
 
-fn workarea_near_pointer() -> (gdk::Rectangle, i32) {
-    let display = gdk::Display::default().expect("display");
+/// The work area of the monitor under the pointer, and the pointer's position.
+/// None when no monitor is reported (for a moment while displays are plugged in or out).
+fn workarea_near_pointer() -> Option<(gdk::Rectangle, i32, i32)> {
+    let display = gdk::Display::default()?;
     let (px, py) = display
         .default_seat()
         .and_then(|s| s.pointer())
@@ -1420,9 +1423,8 @@ fn workarea_near_pointer() -> (gdk::Rectangle, i32) {
     let monitor = display
         .monitor_at_point(px, py)
         .or_else(|| display.primary_monitor())
-        .or_else(|| display.monitor(0))
-        .expect("monitor");
-    (monitor.workarea(), px)
+        .or_else(|| display.monitor(0))?;
+    Some((monitor.workarea(), px, py))
 }
 
 fn x11_time(window: &gtk::Window) -> u32 {
@@ -1434,29 +1436,24 @@ fn x11_time(window: &gtk::Window) -> u32 {
 }
 
 pub fn present_near_pointer(window: &gtk::Window, _p: Placement) {
-    let (area, px) = workarea_near_pointer();
-    let (w, _) = window.size();
-    // Centre on the pointer if it's up in the top bar; otherwise use the top-right corner.
-    let near_bar = {
-        let display = gdk::Display::default().unwrap();
-        display
-            .default_seat()
-            .and_then(|s| s.pointer())
-            .map(|p| p.position().2 < area.y() + 8)
-            .unwrap_or(false)
-    };
-    let x = if near_bar { px - w / 2 } else { area.x() + area.width() - w };
-    let x = x.clamp(area.x(), area.x() + area.width() - w);
-    window.move_(x, area.y() - SHADOW + 6);
+    if let Some((area, px, py)) = workarea_near_pointer() {
+        let (w, _) = window.size();
+        // Centre on the pointer if it's up in the top bar; otherwise use the top-right corner.
+        let near_bar = py < area.y() + 8;
+        let x = if near_bar { px - w / 2 } else { area.x() + area.width() - w };
+        let x = x.min(area.x() + area.width() - w).max(area.x());
+        window.move_(x, area.y() - SHADOW + 6);
+    }
     window.show();
     window.present_with_time(x11_time(window));
 }
 
 pub fn show_hud(hud: &Hud, take_focus: bool) {
-    let (area, _) = workarea_near_pointer();
     hud.window.resize(1, 1);
-    let (w, _) = hud.window.size();
-    hud.window.move_(area.x() + (area.width() - w.max(460)) / 2, area.y());
+    if let Some((area, _, _)) = workarea_near_pointer() {
+        let (w, _) = hud.window.size();
+        hud.window.move_(area.x() + (area.width() - w.max(460)) / 2, area.y());
+    }
     hud.window.set_accept_focus(take_focus);
     if take_focus {
         hud.window.show();
@@ -1789,13 +1786,17 @@ fn context_menu(app: &Rc<App>, row: &gtk::EventBox, e: &gdk::EventButton, id: &s
     menu.set_attach_widget(Some(row));
     app.ui.borrow_mut().menu_open = true;
     let weak = Rc::downgrade(app);
-    menu.connect_deactivate(move |_| {
-        if let Some(app) = weak.upgrade() {
-            // Let the clicked item run first.
-            glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+    menu.connect_deactivate(move |m| {
+        let (app, m) = (weak.upgrade(), m.clone());
+        // Let the clicked item run first.
+        glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+            if let Some(app) = app {
                 app.ui.borrow_mut().menu_open = false;
-            });
-        }
+            }
+            // GTK keeps a popup menu alive until it's destroyed, so free it: one menu per right-click otherwise leaks.
+            // Safety: nothing uses this menu after it closes.
+            unsafe { m.destroy() };
+        });
     });
     menu.show_all();
     menu.popup_at_pointer(Some(e));

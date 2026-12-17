@@ -40,6 +40,8 @@ pub enum ModelStatus {
 /// How long silence must last, after speech, to finish when nothing was said at all.
 const IDLE_TIMEOUT: f64 = 8.0;
 const LEVEL_SLOTS: usize = 22;
+/// Longest a single recording may run (seconds), so a mic left open can't grow memory and CPU without end.
+const MAX_LISTEN: f64 = 600.0;
 
 #[derive(Default)]
 pub struct Speech {
@@ -480,11 +482,15 @@ impl App {
                 (s.speech_engine.clone(), s.whisper_model.clone(), s.groq_api_key.clone())
             };
             std::thread::spawn(move || {
-                let result = if engine == "Groq" {
-                    transcribe::groq(&samples, &key)
-                } else {
-                    transcribe::local(&samples, &model, false).map(|t| t.unwrap_or_default())
-                };
+                // Always answer, even if transcription panics: otherwise Jot would stay on "Adding…" for good.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if engine == "Groq" {
+                        transcribe::groq(&samples, &key)
+                    } else {
+                        transcribe::local(&samples, &model, false).map(|t| t.unwrap_or_default())
+                    }
+                }))
+                .unwrap_or_else(|_| Err("Transcription failed. Try again.".into()));
                 let _ = tx.try_send(Msg::Final(session, result));
             });
         }
@@ -551,7 +557,7 @@ impl App {
                     stop = true;
                 }
             }
-            if !s.voiced_any && started > IDLE_TIMEOUT {
+            if (!s.voiced_any && started > IDLE_TIMEOUT) || started > MAX_LISTEN {
                 stop = true;
             }
             let settings = self.settings.borrow();
@@ -836,7 +842,9 @@ impl App {
         };
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let parsed = parser::parse(&text, &provider, &keys);
+            // As above: a panic here must not leave Jot busy for good.
+            let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser::parse(&text, &provider, &keys)))
+                .unwrap_or_else(|_| parser::Parsed { titles: parser::heuristic(&text), engine: "simple splitting" });
             let _ = tx.try_send(Msg::Parsed { spoken: text, titles: parsed.titles, engine: parsed.engine });
         });
     }
@@ -901,7 +909,10 @@ impl App {
     pub fn commit_edit(self: &Rc<Self>, title: &str) {
         let Some(id) = self.ui.borrow_mut().editing.take() else { return };
         let v = title.trim();
-        if let Some(mut t) = self.store.borrow().get(&id) {
+        // Read first, in its own statement: an `if let` would keep the store borrowed through the block,
+        // and saving below would then panic (and abort Jot, since it runs in a GTK callback).
+        let current = self.store.borrow().get(&id);
+        if let Some(mut t) = current {
             if !v.is_empty() && v != t.title {
                 t.title = v.chars().take(200).collect();
                 self.store.borrow_mut().upsert(t);
@@ -968,7 +979,7 @@ impl App {
         let today = now.format("%Y-%m-%d").to_string();
         let mins = now.hour() * 60 + now.minute();
         // Fire once a day, within an hour of the chosen time (so a late login doesn't nag).
-        if !enabled || last == today || mins < minutes || mins >= minutes + 60 {
+        if !enabled || last == today || mins < minutes || mins >= minutes.saturating_add(60) {
             return;
         }
         let pending = self.store.borrow().pending_titles();
