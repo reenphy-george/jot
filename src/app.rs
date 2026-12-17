@@ -308,7 +308,8 @@ impl App {
             listening: false,
             show_count: self.settings.borrow().show_menu_count,
         };
-        match tray.spawn() {
+        // At login Jot can start before GNOME's AppIndicator extension is up: wait for it instead of giving up.
+        match tray.assume_sni_available(true).spawn() {
             Ok(handle) => *self.tray.borrow_mut() = Some(handle),
             Err(e) => eprintln!(
                 "jot: no tray icon ({e}). On GNOME, turn on the AppIndicator extension. You can still open Jot from the app grid."
