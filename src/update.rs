@@ -10,7 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::app::{Msg, UpdateEvent};
 use crate::paths;
@@ -44,16 +46,47 @@ fn agent(timeout: Duration) -> ureq::Agent {
     )
 }
 
+/// GitHub's last answer and its ETag. Asking again with the ETag costs nothing against GitHub's
+/// rate limit (60 requests an hour without signing in) when nothing changed: it answers 304.
+static LAST_ANSWER: Mutex<Option<(String, Option<Release>)>> = Mutex::new(None);
+/// Unix time before which GitHub said not to ask again, because its rate limit is used up.
+static BLOCKED_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
 /// The latest release, if it's newer than this copy of Jot. Blocking: call from a worker thread.
 pub fn check() -> Result<Option<Release>, String> {
     let repo = repo().ok_or("this copy of Jot doesn't know where its releases are")?;
-    let mut resp = agent(Duration::from_secs(30))
+    let wait = BLOCKED_UNTIL.load(Ordering::Relaxed).saturating_sub(now_secs());
+    if wait > 0 {
+        return Err(format!("GitHub limits how often Jot can check; try again in {} min", wait.div_ceil(60)));
+    }
+    let etag = LAST_ANSWER.lock().ok().and_then(|l| l.clone()).map(|(e, _)| e);
+    let mut req = agent(Duration::from_secs(30))
         .get(&format!("https://api.github.com/repos/{repo}/releases/latest"))
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", concat!("jot/", env!("CARGO_PKG_VERSION")))
-        .call()
-        .map_err(|e| format!("couldn't reach GitHub ({e})"))?;
+        .header("User-Agent", concat!("jot/", env!("CARGO_PKG_VERSION")));
+    if let Some(e) = &etag {
+        req = req.header("If-None-Match", e);
+    }
+    let mut resp = req.call().map_err(|e| format!("couldn't reach GitHub ({e})"))?;
     let status = resp.status().as_u16();
+    let (new_etag, remaining, reset, retry_after) = {
+        let h = resp.headers();
+        let get = |name: &str| h.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        (get("etag"), get("x-ratelimit-remaining"), get("x-ratelimit-reset"), get("retry-after"))
+    };
+    if let Some(until) = blocked_until(status, remaining.as_deref(), reset.as_deref(), retry_after.as_deref(), now_secs()) {
+        BLOCKED_UNTIL.store(until, Ordering::Relaxed);
+        return Err("GitHub limits how often Jot can check; try again later".into());
+    }
+    if status == 304 {
+        if let Some((_, cached)) = LAST_ANSWER.lock().ok().and_then(|l| l.clone()) {
+            return Ok(cached.filter(|r| newer(&r.version, current())));
+        }
+    }
     if status == 404 {
         return Ok(None); // no releases yet
     }
@@ -62,7 +95,27 @@ pub fn check() -> Result<Option<Release>, String> {
         return Err(format!("GitHub answered HTTP {status}"));
     }
     let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(parse_latest(&v).filter(|r| newer(&r.version, current())))
+    let latest = parse_latest(&v);
+    if let (Some(e), Ok(mut last)) = (new_etag, LAST_ANSWER.lock()) {
+        *last = Some((e, latest.clone()));
+    }
+    Ok(latest.filter(|r| newer(&r.version, current())))
+}
+
+/// When GitHub refused because of its rate limit, the Unix time to wait until (at most an hour away).
+fn blocked_until(status: u16, remaining: Option<&str>, reset: Option<&str>, retry_after: Option<&str>, now: u64) -> Option<u64> {
+    if status != 403 && status != 429 {
+        return None;
+    }
+    let hour = now + 60 * 60;
+    if let Some(secs) = retry_after.and_then(|s| s.trim().parse::<u64>().ok()) {
+        return Some((now + secs).min(hour));
+    }
+    if remaining.map(str::trim) == Some("0") {
+        return Some(reset.and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(hour).clamp(now + 60, hour));
+    }
+    // GitHub's other limit gives no time; it asks to wait at least a minute.
+    (status == 429).then_some(now + 60)
 }
 
 /// Reads GitHub's "latest release" answer.
@@ -247,6 +300,19 @@ pub fn notify(version: &str, tx: async_channel::Sender<Msg>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn backs_off_only_when_rate_limited() {
+        let now = 1_000_000;
+        assert_eq!(blocked_until(200, Some("0"), Some("1000500"), None, now), None);
+        assert_eq!(blocked_until(304, Some("0"), Some("1000500"), None, now), None);
+        assert_eq!(blocked_until(403, Some("12"), None, None, now), None); // forbidden for another reason
+        assert_eq!(blocked_until(403, Some("0"), Some("1000500"), None, now), Some(1_000_500));
+        assert_eq!(blocked_until(403, Some("0"), Some("9999999"), None, now), Some(now + 3600));
+        assert_eq!(blocked_until(403, Some("0"), None, None, now), Some(now + 3600));
+        assert_eq!(blocked_until(429, None, None, Some("30"), now), Some(now + 30));
+        assert_eq!(blocked_until(429, None, None, None, now), Some(now + 60));
+    }
 
     #[test]
     fn compares_versions() {

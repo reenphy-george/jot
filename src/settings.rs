@@ -42,8 +42,10 @@ pub struct Settings {
     pub hotkey: String,
     pub login_default_applied: bool,
     pub last_reminder_day: String,
-    /// Look for a newer Jot on GitHub (once a minute after start, then every 12 hours).
+    /// Look for a newer Jot on GitHub, by itself at most every 2 hours (see `last_update_check`).
     pub check_updates: bool,
+    /// Unix time of the last check GitHub answered, so automatic checks wait 2 hours, across restarts too.
+    pub last_update_check: i64,
     /// The newest version already announced with a notification, so each one is announced once.
     pub update_notified: String,
 }
@@ -70,6 +72,7 @@ impl Default for Settings {
             login_default_applied: false,
             last_reminder_day: String::new(),
             check_updates: true,
+            last_update_check: 0,
             update_notified: String::new(),
         }
     }

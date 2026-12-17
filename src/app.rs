@@ -56,6 +56,8 @@ const IDLE_TIMEOUT: f64 = 8.0;
 const LEVEL_SLOTS: usize = 22;
 /// Longest a single recording may run (seconds), so a mic left open can't grow memory and CPU without end.
 const MAX_LISTEN: f64 = 600.0;
+/// Automatic update checks (at start, on opening the panel, and while running) wait this long since the last one.
+const UPDATE_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
 
 #[derive(Default)]
 pub struct Speech {
@@ -106,6 +108,8 @@ pub struct UiState {
     /// What the update is doing, or why it failed (true = error).
     pub update_status: Option<(String, bool)>,
     pub updating: bool,
+    /// A check for a newer release is on its way.
+    checking_update: bool,
 }
 
 pub struct Toast {
@@ -171,6 +175,7 @@ impl App {
                 update: None,
                 update_status: None,
                 updating: false,
+                checking_update: false,
             }),
             toast: RefCell::new(None),
             w: ui::build_window(gtk_app),
@@ -218,7 +223,8 @@ impl App {
             None => glib::ControlFlow::Break,
         });
 
-        // Updates: a minute after start (so login stays quick), then twice a day.
+        // Updates: a minute after start (so login stays quick), then whenever 2 hours have passed since the
+        // last check. This timer only compares times; `check_for_updates` decides whether to ask GitHub.
         let weak = Rc::downgrade(&app);
         glib::timeout_add_seconds_local_once(60, move || {
             if let Some(app) = weak.upgrade() {
@@ -226,7 +232,7 @@ impl App {
             }
         });
         let weak = Rc::downgrade(&app);
-        glib::timeout_add_seconds_local(12 * 60 * 60, move || match weak.upgrade() {
+        glib::timeout_add_seconds_local(15 * 60, move || match weak.upgrade() {
             Some(app) => {
                 app.check_for_updates(false);
                 glib::ControlFlow::Continue
@@ -704,6 +710,8 @@ impl App {
         self.render_now();
         ui::present_near_pointer(&self.w.window, ui::Placement::TopBar);
         self.panel_opened();
+        // Look for a newer release in the background, if the last check was 2 hours ago or more.
+        self.check_for_updates(false);
     }
 
     pub fn hide_window(self: &Rc<Self>) {
@@ -1064,9 +1072,18 @@ impl App {
     /// Looks for a newer release. `manual` (from Settings) checks even when automatic checks are off,
     /// and reports the outcome there.
     pub fn check_for_updates(self: &Rc<Self>, manual: bool) {
-        if self.ui.borrow().updating || (!manual && !self.settings.borrow().check_updates) {
+        if self.ui.borrow().updating || (!manual && self.ui.borrow().checking_update) {
             return;
         }
+        if !manual {
+            let s = self.settings.borrow();
+            let since = Utc::now().timestamp() - s.last_update_check;
+            // (A clock set back makes `since` negative: check then rather than wait.)
+            if !s.check_updates || (0..UPDATE_INTERVAL.as_secs() as i64).contains(&since) {
+                return;
+            }
+        }
+        self.ui.borrow_mut().checking_update = true;
         if manual {
             self.ui.borrow_mut().update_status = Some(("Checking for updates…".into(), false));
             self.render();
@@ -1121,6 +1138,12 @@ impl App {
     fn on_update(self: &Rc<Self>, event: UpdateEvent) {
         match event {
             UpdateEvent::Found { release, manual } => {
+                {
+                    let mut s = self.settings.borrow_mut();
+                    s.last_update_check = Utc::now().timestamp();
+                    s.save();
+                }
+                self.ui.borrow_mut().checking_update = false;
                 let announce = release.as_ref().map(|r| r.version.clone()).filter(|v| {
                     let s = self.settings.borrow();
                     !manual && s.update_notified != *v
@@ -1142,6 +1165,8 @@ impl App {
                 }
             }
             UpdateEvent::CheckFailed { error, manual } => {
+                // Not counted as a check: offline now, so try again on the next chance.
+                self.ui.borrow_mut().checking_update = false;
                 eprintln!("jot: update check failed: {error}");
                 if manual {
                     let mut e = error;

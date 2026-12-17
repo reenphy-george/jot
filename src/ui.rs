@@ -1921,7 +1921,7 @@ fn render_settings(app: &Rc<App>) {
     let (note, error) = match (&u.update_status, &u.update) {
         (Some((m, e)), _) => (m.clone(), *e),
         (None, Some(r)) => (format!("Jot {} is available. You have {}.", r.version, update::current()), false),
-        (None, None) => (format!("You have Jot {}. Checks GitHub twice a day.", update::current()), false),
+        (None, None) => (format!("You have Jot {}. Checks GitHub every 2 hours.", update::current()), false),
     };
     s.update_note.set_text(&note);
     set_class(&s.update_note, "orange-text", error);

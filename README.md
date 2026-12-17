@@ -66,7 +66,7 @@ On GNOME with X11, Jot's icon is a legacy tray icon, because the extension opens
 
 ### Updates
 
-Jot checks this repository's latest GitHub release a minute after it starts, then every 12 hours. That request sends nothing but Jot's version. You can turn it off under Settings › Updates, or check there by hand.
+Jot checks this repository's latest GitHub release at most once every 2 hours: a minute after it starts, when you open it, and while it runs. That request sends nothing but Jot's version. You can turn it off under Settings › Updates, or check there by hand.
 
 When a newer version is out, a banner appears in the Jot window, **Update to Jot x.y.z…** appears in the top-bar menu, and a notification appears once for each new version. Click **Update** and Jot:
 
