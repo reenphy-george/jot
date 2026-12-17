@@ -9,6 +9,7 @@
 mod app;
 mod audio;
 mod hotkey;
+mod legacy_tray;
 mod parser;
 mod paths;
 mod reminders;

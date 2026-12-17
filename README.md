@@ -62,6 +62,8 @@ cd jot
 
 On GNOME, the top-bar icon needs the **AppIndicator** extension, which Ubuntu turns on by default.
 
+On GNOME with X11, Jot's icon is a legacy tray icon, because the extension opens those on a single click. Its standard indicator icons need a double-click, and their menu opens only after a short wait. On Wayland and other desktops, Jot uses a standard indicator icon. There, depending on the desktop, opening Jot may need a double-click. Set `JOT_TRAY=sni` or `JOT_TRAY=legacy` to choose the kind of icon yourself.
+
 ### Updates
 
 Jot checks this repository's latest GitHub release a minute after it starts, then every 12 hours. That request sends nothing but Jot's version. You can turn it off under Settings › Updates, or check there by hand.
@@ -86,8 +88,8 @@ If any step fails, the installed copy is left as it was. A copy run from a build
 
 | Action | How |
 | --- | --- |
-| Open the menu | Click the **j** in the top bar |
-| Open Jot | Double-click the **j** (opening Jot starts listening; you can turn this off in Settings) |
+| Open Jot | Click the **j** in the top bar; click again to close (opening Jot starts listening; you can turn this off in Settings) |
+| Open the menu | Right-click the **j** |
 | Start listening | Middle-click the **j** |
 | Stop and add | Pause, click stop, press Return, or click outside the window |
 | Push-to-talk | Hold **Ctrl+Alt+Space**, speak, release. Tap it for hands-free mode |
@@ -149,7 +151,8 @@ src/
 ├── app.rs          app state and behaviour
 ├── ui.rs           the drop-down window, Settings page and push-to-talk bar
 ├── style.css       GTK styles
-├── tray.rs         top-bar icon (StatusNotifierItem)
+├── tray.rs         top-bar icon (StatusNotifierItem) and its glyph
+├── legacy_tray.rs  one-click top-bar icon for GNOME on X11 (XEmbed)
 ├── hotkey.rs       global push-to-talk shortcut (X11)
 ├── audio.rs        microphone capture through pw-record / arecord
 ├── transcribe.rs   speech to text: local whisper.cpp or Groq

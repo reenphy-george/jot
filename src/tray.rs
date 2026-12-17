@@ -123,11 +123,30 @@ impl ksni::Tray for JotTray {
     }
 }
 
-/// Draws the glyph (designed on a 24-unit grid) at `size` pixels, as ARGB32 in network byte order.
+/// The glyph for the indicator, as ARGB32 in network byte order.
 pub fn glyph(size: i32, listening: bool, dot: bool) -> ksni::Icon {
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).expect("surface");
-    {
-        let cr = cairo::Context::new(&surface).expect("context");
+    let mut surface = draw(size, listening, dot, None);
+    let stride = surface.stride() as usize;
+    let Ok(data) = surface.data() else { return ksni::Icon { width: 0, height: 0, data: Vec::new() } };
+    let mut out = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size as usize {
+        for x in 0..size as usize {
+            // Cairo stores premultiplied BGRA (little-endian); SNI wants straight ARGB.
+            let p = &data[y * stride + x * 4..y * stride + x * 4 + 4];
+            let a = p[3];
+            let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
+            out.extend_from_slice(&[a, un(p[2]), un(p[1]), un(p[0])]);
+        }
+    }
+    ksni::Icon { width: size, height: size, data: out }
+}
+
+/// Draws the glyph (designed on a 24-unit grid) at `size` pixels. `badge` puts a count in the corner,
+/// for tray icons that can't show a label beside them.
+pub fn draw(size: i32, listening: bool, dot: bool, badge: Option<usize>) -> cairo::ImageSurface {
+    let size = size.max(1);
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).expect("surface");
+    if let Ok(cr) = cairo::Context::new(&surface) {
         let s = size as f64 / 24.0;
         cr.scale(s, s);
         let (r, g, b) = if listening { ORANGE } else { WHITE };
@@ -158,19 +177,28 @@ pub fn glyph(size: i32, listening: bool, dot: bool) -> ksni::Icon {
             cr.arc(19.9, 19.1, 3.6, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
         }
-    }
-    surface.flush();
-    let stride = surface.stride() as usize;
-    let data = surface.data().expect("pixels");
-    let mut out = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size as usize {
-        for x in 0..size as usize {
-            // Cairo stores premultiplied BGRA (little-endian); SNI wants straight ARGB.
-            let p = &data[y * stride + x * 4..y * stride + x * 4 + 4];
-            let a = p[3];
-            let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
-            out.extend_from_slice(&[a, un(p[2]), un(p[1]), un(p[0])]);
+
+        // The count, as a badge in the bottom-right corner
+        if let Some(n) = badge.filter(|n| *n > 0 && !listening) {
+            let text = if n > 9 { "9+".to_string() } else { n.to_string() };
+            let (w, h) = (if text.len() > 1 { 13.0 } else { 10.0 }, 10.0);
+            let (cx, cy) = (24.0 - w / 2.0, 24.0 - h / 2.0);
+            let (r, g, b) = ORANGE;
+            cr.set_source_rgb(r, g, b);
+            cr.new_sub_path();
+            cr.arc(cx + w / 2.0 - h / 2.0, cy, h / 2.0, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+            cr.arc(cx - w / 2.0 + h / 2.0, cy, h / 2.0, std::f64::consts::FRAC_PI_2, 3.0 * std::f64::consts::FRAC_PI_2);
+            cr.close_path();
+            let _ = cr.fill();
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+            cr.set_font_size(8.0);
+            if let Ok(ext) = cr.text_extents(&text) {
+                cr.move_to(cx - ext.width() / 2.0 - ext.x_bearing(), cy - ext.height() / 2.0 - ext.y_bearing());
+                let _ = cr.show_text(&text);
+            }
         }
     }
-    ksni::Icon { width: size, height: size, data: out }
+    surface.flush();
+    surface
 }

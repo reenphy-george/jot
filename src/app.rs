@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::{AudioEvent, Recorder, RATE};
 use crate::hotkey::{self, HotkeyEvent};
+use crate::legacy_tray::{self, LegacyTray};
 use crate::parser;
 use crate::paths;
 use crate::settings::Settings;
@@ -125,6 +126,8 @@ pub struct App {
     /// Set while widgets are being filled from settings, so their signals don't write back.
     pub syncing: Cell<bool>,
     tray: RefCell<Option<ksni::blocking::Handle<JotTray>>>,
+    /// The one-click icon used on GNOME/X11 instead of `tray`.
+    legacy_tray: RefCell<Option<LegacyTray>>,
     hotkey_stop: RefCell<Option<Box<dyn Fn()>>>,
     render_queued: Cell<bool>,
     seq: Cell<u64>,
@@ -173,6 +176,7 @@ impl App {
             twelve_hour: twelve_hour_clock(),
             syncing: Cell::new(false),
             tray: RefCell::new(None),
+            legacy_tray: RefCell::new(None),
             hotkey_stop: RefCell::new(None),
             render_queued: Cell::new(false),
             seq: Cell::new(0),
@@ -275,6 +279,10 @@ impl App {
         if let Some(tray) = self.tray.borrow_mut().take() {
             tray.shutdown().wait();
         }
+        let legacy = self.legacy_tray.borrow_mut().take();
+        if let Some(t) = legacy {
+            t.hide();
+        }
         self.gtk_app.quit();
     }
 
@@ -343,6 +351,32 @@ impl App {
     // MARK: Tray and hotkey
 
     fn start_tray(self: &Rc<Self>) {
+        if !legacy_tray::wanted() {
+            self.start_indicator();
+            return;
+        }
+        let legacy = LegacyTray::new(self);
+        *self.legacy_tray.borrow_mut() = Some(legacy);
+        // A top bar without a legacy tray never takes the icon: then use the indicator after all.
+        // (The wait also covers logging in, when the top bar can come up after Jot.)
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_seconds_local_once(15, move || {
+            let Some(app) = weak.upgrade() else { return };
+            let embedded = app.legacy_tray.borrow().as_ref().is_some_and(|t| t.embedded());
+            if !embedded {
+                eprintln!("jot: no legacy tray in the top bar; using the indicator icon");
+                let legacy = app.legacy_tray.borrow_mut().take();
+                if let Some(t) = legacy {
+                    t.hide();
+                }
+                app.start_indicator();
+                app.update_tray();
+            }
+        });
+    }
+
+    /// The StatusNotifierItem ("AppIndicator") icon.
+    fn start_indicator(self: &Rc<Self>) {
         use ksni::blocking::TrayMethods;
         let tray = JotTray {
             tx: self.tx.clone(),
@@ -360,11 +394,14 @@ impl App {
         }
     }
 
-    fn update_tray(&self) {
+    pub fn update_tray(&self) {
         let pending = self.store.borrow().pending_count();
         let listening = self.speech.borrow().listening;
         let show_count = self.settings.borrow().show_menu_count;
         let update = self.ui.borrow().update.as_ref().map(|r| r.version.clone());
+        if let Some(t) = self.legacy_tray.borrow().as_ref() {
+            t.update(legacy_tray::State { pending, listening, show_count, update: update.clone() });
+        }
         if let Some(tray) = self.tray.borrow().as_ref() {
             tray.update(|t| {
                 t.pending = pending;
